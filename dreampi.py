@@ -209,6 +209,87 @@ def dreampi_py_local_update():
     os.system("sudo reboot")
 
 #
+# REDWANGO - Sega Rally 2
+#
+# The game speaks no PPP and no IP. Once the modems connect it sends a raw byte
+# stream carrying its own framing, so there is nothing for pppd to negotiate.
+# We answer the call ourselves and pipe the bytes to the lobby server.
+#
+
+REDWANGO_NUMBER = os.environ.get("REDWANGO_NUMBER", "0359999999")
+REDWANGO_HOST = os.environ.get("REDWANGO_HOST", "redwango-lon.sr2.awarm.place")
+REDWANGO_PORT = int(os.environ.get("REDWANGO_PORT", "7654"))
+
+# The server sends this every 3 seconds until the client speaks, because
+# flycast's modem model emits no AT result codes and the game will not start
+# until it sees CONNECT. A real modem prints it, so on this path it is a
+# duplicate. Drop it until the console has said something.
+REDWANGO_WAKE = b"\r\nCONNECT 33600\r\n"
+
+
+def redwango_session(modem):
+    """Answer the call and pipe bytes between the console and the lobby.
+
+    Returns when either side goes away. Never starts pppd.
+    """
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(10)
+    try:
+        sock.connect((REDWANGO_HOST, REDWANGO_PORT))
+    except (socket.error, socket.timeout):
+        logger.exception("redwango: cannot reach %s:%s", REDWANGO_HOST, REDWANGO_PORT)
+        sock.close()
+        return
+
+    sock.setblocking(False)
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    logger.info("redwango: connected to %s:%s", REDWANGO_HOST, REDWANGO_PORT)
+
+    # The modem prints CONNECT to the console itself, so nothing here has to
+    # synthesise it the way the emulator bridge does.
+    modem.netlink_answer()
+
+    port = modem._serial
+    pending = b""
+    console_has_spoken = False
+
+    try:
+        while True:
+            if not port.cd:
+                logger.info("redwango: carrier dropped")
+                break
+
+            from_console = port.read(4096)
+            if from_console:
+                console_has_spoken = True
+                pending += from_console
+
+            readable, writable, _ = select.select(
+                [sock], [sock] if pending else [], [], 0.01
+            )
+
+            if sock in readable:
+                from_server = sock.recv(4096)
+                if not from_server:
+                    logger.info("redwango: server closed the connection")
+                    break
+                if not console_has_spoken:
+                    from_server = from_server.replace(REDWANGO_WAKE, b"")
+                if from_server:
+                    port.write(from_server)
+
+            if pending and sock in writable:
+                sent = sock.send(pending)
+                pending = pending[sent:]
+
+    except (socket.error, serial.SerialException):
+        logger.exception("redwango: session ended on error")
+    finally:
+        sock.close()
+        logger.info("redwango: session over")
+
+
+#
 # IPTABLES RULES
 #
 
@@ -1052,7 +1133,12 @@ def process():
                     if client == 'idle':
                         pass
                     elif client == 'PPP':
-                        mode = "ANSWERING"
+                        # An unrecognised number comes back as PPP with the raw
+                        # digits attached. Sega Rally 2 gets its own pathway.
+                        if dial_string == REDWANGO_NUMBER:
+                            mode = "REDWANGO"
+                        else:
+                            mode = "ANSWERING"
                         modem.stop_dial_tone()
                         time_digit_heard = now
                 except (TypeError, ValueError):
@@ -1067,6 +1153,17 @@ def process():
                 modem.answer()
                 modem.disconnect()
                 mode = "CONNECTED"
+
+        elif mode == "REDWANGO":
+            if time_digit_heard is None:
+                raise Exception("Impossible code path")
+            if (now - time_digit_heard).total_seconds() > 8.0:
+                time_digit_heard = None
+                redwango_session(modem)
+                mode = "LISTENING"
+                modem.connect()
+                if dial_tone_enabled:
+                    modem.start_dial_tone()
 
         elif mode == "CONNECTED":
             tun_ip =  get_ip_address("tun0")
