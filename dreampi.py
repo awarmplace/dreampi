@@ -216,7 +216,22 @@ def dreampi_py_local_update():
 # We answer the call ourselves and pipe the bytes to the lobby server.
 #
 
-REDWANGO_NUMBER = os.environ.get("REDWANGO_NUMBER", "0359999999")
+# DWANGO's dial-up access numbers, all Tokyo (03), read from the UTF-16 strings
+# in the game's own DWLOBBY.DLL. They pair up - 3901/3909, 5821/5829, 0661/0669
+# - which looks like primary and fallback lines on one exchange. A player's game
+# dials whichever number its network configuration holds, so all sixteen route
+# here and nobody has to reconfigure anything.
+REDWANGO_NUMBERS = set([
+    "0335100661", "0335100669", "0335102961", "0335102969",
+    "0352002700", "0352017781", "0352027901", "0352027909",
+    "0352046121", "0352057071", "0352058231", "0352058239",
+    "0352553901", "0352553909", "0352555821", "0352555829",
+])
+
+# For a game that has been configured by hand.
+if os.environ.get("REDWANGO_NUMBER"):
+    REDWANGO_NUMBERS.add(os.environ["REDWANGO_NUMBER"])
+
 REDWANGO_HOST = os.environ.get("REDWANGO_HOST", "redwango-lon.sr2.awarm.place")
 REDWANGO_PORT = int(os.environ.get("REDWANGO_PORT", "7654"))
 
@@ -1135,7 +1150,7 @@ def process():
                     elif client == 'PPP':
                         # An unrecognised number comes back as PPP with the raw
                         # digits attached. Sega Rally 2 gets its own pathway.
-                        if dial_string == REDWANGO_NUMBER:
+                        if dial_string in REDWANGO_NUMBERS:
                             mode = "REDWANGO"
                         else:
                             mode = "ANSWERING"
